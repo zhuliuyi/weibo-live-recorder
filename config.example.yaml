@@ -1,0 +1,82 @@
+# 复制本文件为 config.yaml 后修改（请勿将含 Cookie/密钥的 config.yaml 提交到 Git）
+
+# 监控目标列表：同时支持以下所有格式
+# - 纯数字 UID: "1696708922"
+# - 博主主页 URL: "https://weibo.com/u/1696708922"
+# - 短主页 URL: "https://weibo.com/1696708922"
+# - 单场直播间 URL: "https://weibo.com/l/wblive/p/show/1022:232132500001"
+targets:
+  - "1696708922"
+  # - "https://weibo.com/u/7296586678"
+  # - "https://weibo.com/l/wblive/p/show/1022:232132500001"
+
+# 网络与轮询配置
+monitor:
+  idle_interval: 20          # 未开播检测间隔（秒），实际会附带 ±15% 随机抖动防风控
+  live_check_interval: 8     # 直播中状态检测间隔（秒）
+  end_confirm_count: 3       # 连续 N 次确认离线才判定下播（防网络抖动误切断）
+  request_timeout: 15        # 单次 API 请求超时（秒）
+  proxy: ""                  # 可选代理，如 "http://127.0.0.1:7890"
+  check_recent_hours: 24     # 启动时扫描最近 N 小时回放补抓（0 表示关闭）
+  check_following: true      # 启动时检查监控账号是否已关注目标博主
+
+# Cookie 认证配置（优先级：环境变量 WEIBO_COOKIE > cookie_string > 加密缓存 > Playwright 扫码）
+auth:
+  cookie_string: ""          # 推荐无 GUI 服务器/Docker 直接填写，例如 "SUB=...; SUBP=...; XSRF-TOKEN=..."
+  enable_qr_login: true      # 无有效 Cookie 时是否允许弹出 Chromium 扫码（无桌面环境请设为 false）
+  cookie_file: "./data/weibo_cookies.enc"
+  key_file: "./data/cookie.key"
+  cookie_refresh_days: 6     # 自动验证/刷新间隔（天）
+
+# 录制与画质配置
+recording:
+  record_dir: "./recordings"
+  record_live: true          # 是否实时录制直播流
+  download_replay: true      # 下播后是否自动下载回放
+  quality: "origin"          # 画质优先级：origin（原画）> hd（高清）> ld（标清）
+  prefer_protocol: "hls"     # 直播协议偏好：hls（m3u8）或 flv（另一种自动作为回退）
+  container: "ts"            # 录制时容器格式：ts（最抗崩溃，推荐）/ flv / mkv / mp4
+  remux_to_mp4: true         # 录制/下载完成后是否无损转封装为 faststart MP4
+  keep_raw_after_remux: false
+  send_cookie_to_cdn: false  # 是否向第三方视频 CDN 发送微博登录 Cookie（一般无需开启，更安全）
+  min_valid_size_kb: 50      # 判定回放下载有效的最小文件大小（KB）
+  max_restart_attempts: 5    # 直播流中 FFmpeg 异常退出时的最大自动重启次数
+  stall_timeout_sec: 90      # 录制文件连续 N 秒未增长判定为死流并重启（0 关闭）
+  replay_retry_count: 8      # 每级回放接口最大重试次数
+  replay_retry_delay: 15     # 每次回放重试间隔（秒）
+  replay_save_list: "./data/replay_urls.txt"
+  db_path: "./data/records.db"
+  ffmpeg_path: "ffmpeg"
+
+# 通知配置（全部可选）
+notify:
+  dingtalk:
+    enabled: false
+    webhook_url: ""
+    secret: ""
+  feishu:
+    enabled: false
+    webhook_url: ""
+    secret: ""
+  email:
+    enabled: false
+    smtp_server: "smtp.qq.com"
+    smtp_port: 465
+    username: ""
+    password: ""
+    to_addr: ""
+
+# S3 兼容存储上传配置（可选）
+s3:
+  enabled: false
+  endpoint_url: ""
+  aws_access_key_id: ""
+  aws_secret_access_key: ""
+  bucket_name: ""
+  region_name: ""
+  path_prefix: "weibo-live/"
+  addressing_style: "auto"     # auto / path / virtual
+  signature_version: "s3v4"    # s3v4 / s3 / unsigned
+  custom_user_agent: ""
+  use_presigned_put: false     # 兼容不支持 aws-chunked 的 S3 服务时设为 true
+  delete_after_upload: false

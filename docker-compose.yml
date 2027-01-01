@@ -1,0 +1,14 @@
+services:
+  weibo-live-recorder:
+    build: .
+    container_name: weibo-live-recorder
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      # 可选：直接通过环境变量注入 Cookie（无 GUI 部署推荐）
+      # - WEIBO_COOKIE=SUB=...; SUBP=...; XSRF-TOKEN=...
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./recordings:/app/recordings
+      - ./data:/app/data
+      - ./logs:/app/logs

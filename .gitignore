@@ -1,0 +1,13 @@
+config.yaml
+data/
+recordings/
+logs/
+*.enc
+*.key
+*.db
+*.db-journal
+login_state.json
+__pycache__/
+*.pyc
+.venv/
+.env
