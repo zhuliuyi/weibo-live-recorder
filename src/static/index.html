@@ -10,19 +10,29 @@
 <body>
 <header><div class="wrap bar">
   <strong><i class="mark" aria-hidden="true"><b></b><b></b><b></b><b></b><b></b></i> 微博直播录制台</strong>
-  <div class="bar" id="session" hidden><span id="sync"></span><button id="logout">退出</button></div>
+  <div class="bar" id="session" hidden><span id="sync"></span><button id="passwordBtn">修改密码</button><button id="logout">退出管理台</button></div>
 </div></header>
 <main class="wrap">
-<form id="login" class="panel">
+<form id="login" class="panel" hidden>
   <small>WEIBO LIVE RECORDER</small>
-  <h1>登录管理台</h1>
-  <label for="token">管理令牌</label>
-  <input id="token" type="password" autocomplete="current-password" placeholder="输入 WEIBO_WEB_TOKEN" required>
-  <button class="primary">登录</button>
+  <h1 id="loginTitle">登录管理台</h1>
+  <p id="hint"></p>
+  <label for="password">管理密码</label>
+  <input id="password" type="password" minlength="8" maxlength="128" autocomplete="current-password" placeholder="请输入管理密码" required>
+  <div id="repeat" hidden>
+    <label for="confirmPassword">确认密码</label>
+    <input id="confirmPassword" type="password" autocomplete="new-password" placeholder="再次输入密码">
+  </div>
+  <button class="primary" id="submitLogin">登录</button>
 </form>
 <p id="error" role="alert" hidden></p>
 <section id="console" hidden>
   <div class="bar heading"><h1>监控概览</h1><button class="primary" id="add">＋ 添加目标</button></div>
+  <div id="account" class="panel bar">
+    <div class="identity"><img id="avatar" alt="" hidden referrerpolicy="no-referrer">
+      <div><b id="accountName">微博账号</b><sub id="accountInfo"></sub></div></div>
+    <button id="accountBtn">登录微博</button>
+  </div>
   <div id="stats"></div>
   <div class="panel">
     <div class="bar tabs"><nav><button id="targets" aria-pressed="true">监控目标</button><button id="history" aria-pressed="false">最近场次</button></nav>
@@ -39,4 +49,33 @@
   <p id="feedback" role="alert"></p>
   <button class="primary">开始监控</button>
 </form></dialog>
+<dialog id="passwordDialog">
+  <form id="changePassword">
+    <div class="bar"><h2>修改管理密码</h2><button type="button" data-close>关闭</button></div>
+    <label for="current">当前密码</label><input id="current" type="password" autocomplete="current-password" required>
+    <label for="next">新密码</label><input id="next" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="至少 8 位" required>
+    <label for="again">确认新密码</label><input id="again" type="password" autocomplete="new-password" required>
+    <p>保存后，其他设备需要重新登录。</p>
+    <p id="pwError" role="alert"></p><button class="primary">保存密码</button>
+  </form>
+</dialog>
+<dialog id="accountDialog">
+  <div class="bar"><h2>微博账号</h2><button data-close>关闭</button></div>
+  <p id="identity"></p>
+  <div class="bar" id="controls"><button id="checkAccount">检查登录状态</button><button id="signOut">退出微博</button></div>
+  <nav><button id="scanTab">扫码登录</button><button id="cookieTab">Cookie 登录</button></nav>
+  <div id="scanPanel">
+    <p>请使用微博 App 扫一扫，在手机上确认登录。</p>
+    <img id="qr" alt="微博登录二维码" hidden>
+    <p id="scanStatus"></p>
+    <button id="refreshQR">重新获取二维码</button>
+  </div>
+  <form id="cookiePanel" hidden>
+    <label for="cookieValue">微博网页版 Cookie</label>
+    <textarea id="cookieValue" rows="4" autocomplete="off" spellcheck="false" required placeholder="粘贴请求标头中的 Cookie 值"></textarea>
+    <p>仅在可信网络或 HTTPS 下提交。验证成功后在服务器加密保存。</p>
+    <button class="primary">验证并登录</button>
+  </form>
+  <p id="accountError" role="alert"></p>
+</dialog>
 </body></html>

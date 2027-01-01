@@ -1,6 +1,5 @@
 """Bootstrap the default Docker command using only directory mounts."""
 import os
-import secrets
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -42,11 +41,6 @@ auth:
   cookie_string: ""
 # 完整配置示例见项目 config.example.yaml。修改文件后重启容器。
 """)
-    if not os.environ.get("WEIBO_WEB_TOKEN"):
-        token = data / "web_token.txt"
-        create_once(token, secrets.token_urlsafe(32) + "\n")
-        os.environ["WEIBO_WEB_TOKEN"] = token.read_text(encoding="utf-8").strip()
-        print(f"Web 管理令牌请查看 {token}，也可用 WEIBO_WEB_TOKEN 覆盖。", flush=True)
     return config
 
 

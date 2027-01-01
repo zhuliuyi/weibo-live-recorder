@@ -13,7 +13,7 @@ from src.monitor import WeiboLiveMonitor
 from src.web import create_app
 from src.weibo_api import LiveCheckResult, LiveState, StreamCandidate
 
-TOKEN = "local-test-token-123"
+PASSWORD = "example-password-123"
 
 
 class MonitorTest(unittest.IsolatedAsyncioTestCase):
@@ -120,10 +120,8 @@ class MonitorTest(unittest.IsolatedAsyncioTestCase):
         m.db.upsert_broadcast("key", title="示例")
         m.db.mark_replay_result("key", replay_status="downloaded", replay_url="private-url", replay_file="/secret/file")
         m._check_target_once = AsyncMock(return_value=LiveCheckResult(LiveState.OFFLINE))
-        with self.assertRaises(ValueError):
-            create_app(m, "")
-        async with TestClient(TestServer(create_app(m, TOKEN))) as client:
-            headers = {"Authorization": "Bearer " + TOKEN}
+        async with TestClient(TestServer(create_app(m))) as client:
+            headers = {"X-Recorder": "1"}
 
             async def manage(action, key):
                 r = await client.post("/api/targets", headers=headers, json=dict(action=action, key=key))
@@ -131,6 +129,8 @@ class MonitorTest(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual((await client.get("/api/status")).status, 401)
             self.assertEqual((await client.post("/api/targets")).status, 401)
+            login = await client.post("/api/auth/setup", headers=headers, json={"password": PASSWORD})
+            client.session.cookie_jar.update_cookies(login.cookies)
             self.assertEqual(await manage("add", "456"), 503)
             m.ready = True
             self.assertEqual(await manage("add", "https://example.org/u/123"), 400)
@@ -140,7 +140,8 @@ class MonitorTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await manage("pause", "uid:123"), 200)
             self.assertEqual(await manage("remove", "uid:123"), 409)
             restored = WeiboLiveMonitor(m.cfg)
-            create_app(restored, TOKEN)
+            async with TestClient(TestServer(create_app(restored))):
+                pass
             self.assertTrue(restored.runtimes["uid:456"].paused)
             self.assertTrue(restored.runtimes["uid:123"].paused)
             self.assertNotIn("private", restored.runtimes["uid:456"].target.raw)

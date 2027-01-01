@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import os
 import signal
 import sys
 from logging.handlers import RotatingFileHandler
@@ -65,7 +64,7 @@ async def _run_main(args: argparse.Namespace) -> None:
     from aiohttp import web
     from src.web import create_app
 
-    app = create_app(monitor, os.getenv("WEIBO_WEB_TOKEN", ""))
+    app = create_app(monitor)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     try:

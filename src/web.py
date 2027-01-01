@@ -1,21 +1,23 @@
 """可选的单用户控制台。只有开启 --web 时才加载管理状态。"""
 import asyncio
-import hmac
 import re
 from pathlib import Path
 from urllib.parse import urlparse
 
 from aiohttp import web
 
+from .admin import Admin, COOKIE, digest
+from .account import WebCookies
 from .config import parse_target
 from .monitor import TargetRuntime, WeiboLiveMonitor
 
 STATIC = Path(__file__).with_name("static")
 
 
-def create_app(monitor: WeiboLiveMonitor, token: str) -> web.Application:
-    if not re.fullmatch(r"[!-~]{16,256}", token):
-        raise ValueError("请将 WEIBO_WEB_TOKEN 设置为 16 至 256 位不含空格的可打印 ASCII 字符")
+def create_app(monitor: WeiboLiveMonitor) -> web.Application:
+    admin = Admin(monitor.db.db_path.with_name("admin.db"))
+    account = WebCookies(monitor.cfg.auth, monitor.cfg.monitor.proxy)
+    monitor.cookie_mgr = monitor.api.cookie_manager = account
     configured = set(monitor.runtimes)
     lock = asyncio.Lock()
     for row in monitor.db.web_targets():
@@ -28,13 +30,17 @@ def create_app(monitor: WeiboLiveMonitor, token: str) -> web.Application:
     @web.middleware
     async def protect(request, handler):
         if request.path.startswith("/api/"):
-            auth = request.headers.get("Authorization", "")
-            if not hmac.compare_digest(auth.encode(), f"Bearer {token}".encode()):
-                raise web.HTTPUnauthorized()
+            if request.path not in ("/api/auth/state", "/api/auth/login", "/api/auth/setup"):
+                if not admin.authenticated(request):
+                    raise web.HTTPUnauthorized()
+            if request.method == "POST" and (
+                request.headers.get("X-Recorder") != "1" or request.content_type != "application/json"
+            ):
+                raise web.HTTPForbidden()
         response = await handler(request)
         response.headers.update({
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            "Content-Security-Policy": "default-src 'self'; img-src 'self' data: https://*.sinaimg.cn; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             "X-Content-Type-Options": "nosniff",
         })
         return response
@@ -52,7 +58,7 @@ def create_app(monitor: WeiboLiveMonitor, token: str) -> web.Application:
             ))
         cfg = monitor.cfg.recording
         return web.json_response(dict(
-            ready=monitor.ready, targets=targets, history=history,
+            account=account.profile, ready=monitor.ready, targets=targets, history=history,
             quality=cfg.quality, protocol=cfg.prefer_protocol,
             record=cfg.record_live, replay=cfg.download_replay,
         ))
@@ -115,7 +121,17 @@ def create_app(monitor: WeiboLiveMonitor, token: str) -> web.Application:
     async def asset(request):
         return web.FileResponse(STATIC / (request.path[1:] or "index.html"))
 
-    app = web.Application(middlewares=[protect], client_max_size=4096)
+    async def sign_out(request):
+        if account.scan_owner == digest(request.cookies[COOKIE]):
+            await account.cancel()
+        return await admin.logout(request)
+
+    app = web.Application(middlewares=[protect], client_max_size=32768)
+    app.on_cleanup.extend([account.cancel, admin.close])
+    app.router.add_get("/api/auth/state", admin.state)
+    app.router.add_post("/api/auth/logout", sign_out)
+    app.router.add_post("/api/auth/{action:setup|login|change}", admin.login)
+    app.router.add_post("/api/account/{action}", account.manage)
     for path in ("/", "/app.js", "/style.css"):
         app.router.add_get(path, asset)
     app.router.add_get("/api/status", status)

@@ -13,7 +13,7 @@
 | **目标兼容** | 同时支持 `1696708922`、`weibo.com/u/1696708922`、`weibo.com/1696708922`、`weibo.com/l/wblive/p/show/<live_id>` |
 | **检测方式** | `mymblog` 扫整页（非前 2 条、避开置顶旧直播）→ `anchor/live` 与 `show_pc_live.json` 双接口互补确认真实开播状态 |
 | **最高画质** | 直播与回放统一 **`origin > hd > ld`**，支持 `live_origin_hls_url` / `live_origin_flv_url` 及去码率后缀兜底 |
-| **Cookie 管理** | 优先级：`WEIBO_COOKIE` 环境变量 > `config.yaml` > Fernet 加密缓存 > Playwright 扫码（不再残留明文 `login_state.json`） |
+| **Cookie 管理** | 网页支持扫码及粘贴 Cookie，加密保存。命令行模式优先级：`WEIBO_COOKIE` 环境变量 > `config.yaml` > Fernet 加密缓存 > Playwright 扫码（不再残留明文 `login_state.json`） |
 | **抗崩溃录制** | 默认先录 `.ts`（带 `-rw_timeout` 防挂死），下播/退出时发送 `q` 优雅收尾并无损转封装为 `faststart` `.mp4`；支持崩溃自动重启与死流检测 |
 | **防误判 & 非阻塞** | 区分 `LIVE` / `OFFLINE` / `AUTH_EXPIRED` / `ERROR`；连续 3 次离线才确认下播；下播抓回放放进独立后台任务，不漏检闪断重开 |
 | **回放去重** | SQLite (`data/records.db`) 持久化状态，避免重启重复下载/推送；回放校验 `returncode == 0` 且文件达到最小体积 |
@@ -28,12 +28,12 @@
 
 | NAS 目录示例 | 容器路径 | 内容 |
 | --- | --- | --- |
-| `Container/weibo/data` | `/app/data` | 配置、管理令牌、Cookie 缓存、目标及历史数据库 |
+| `Container/weibo/data` | `/app/data` | 配置、管理密码哈希、会话、加密 Cookie、目标及历史数据库 |
 | `Container/weibo/recordings` | `/app/recordings` | 直播录像和回放 |
 | `Container/weibo/logs` | `/app/logs` | 运行日志 |
 
-3. 首次启动自动生成 `data/config.yaml` 和随机令牌 `data/web_token.txt`。在 NAS 文件管理器中打开令牌文件，复制内容，访问 `http://NAS的局域网IP:8765` 登录，点击「添加目标」。如果管理员无法读取令牌文件，可在容器环境中设定 `WEIBO_WEB_TOKEN`（建议 32 位随机字母数字），优先于文件。若映射了旧版 `/app/config.yaml`，优先沿用旧配置。
-4. 默认不启动扫码登录，可选填环境变量 `WEIBO_COOKIE`。修改配置后重启容器。重建时沿用同一组本地目录。不要把整个 `/app` 映射到空目录。数据目录和日志只允许管理员访问，录像可单独共享。HTTP 管理端口仅供可信内网使用，请勿在路由器上转发到公网。
+3. **首次安装和从令牌版升级时，只允许管理员设备访问管理端口。** 首个访问者可以设置管理员密码。打开 `http://NAS的局域网IP:8765` 设置密码，保存后即可进入。旧的 `web_token.txt` 和 `WEIBO_WEB_TOKEN` 已停用。首次启动自动生成 `data/config.yaml`，若映射旧版 `/app/config.yaml` 则优先使用该配置。
+4. 点击「登录微博」用微博 App 扫码并确认，也可以选择「Cookie 登录」。登录后点击「添加目标」。修改配置后重启容器。重建时沿用同一组本地目录。不要把整个 `/app` 映射到空目录。数据目录和日志只允许管理员访问，录像可单独共享。HTTP 管理端口仅供可信内网使用，请勿在路由器上转发到公网。
 
 使用 Compose 时可选用 [compose.nas.yaml](compose.nas.yaml)。在同级 `.env` 设置 `DOCKER_USERNAME` 为镜像所属的 Docker Hub 用户名。执行 `docker compose -f compose.nas.yaml up -d --pull always`。可选 `NAS_PORT` 修改主机端口，`IMAGE_TAG` 固定镜像版本。旧版 `docker-compose.yml` 保持命令行模式。
 
@@ -81,22 +81,19 @@ docker compose up -d --build
 
 使用 Python 3.10+。按上文安装依赖并准备好 `config.yaml`。Web 模式允许设置 `targets: []`，之后从网页逐个添加。无桌面环境请设置 `auth.enable_qr_login: false`。已有同配置的命令行监控实例时，请先停止它，避免重复录制。
 
-在 Bash 中生成一个随机管理令牌并启动服务。令牌只在当前终端显示，请妥善保存。
+运行 `python main.py --web` 后打开 [本机管理台](http://127.0.0.1:8765)。首次使用设置 8–128 位管理密码。建议使用密码管理器生成独立密码。
 
-```bash
-export WEIBO_WEB_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-printf '%s\n' "$WEIBO_WEB_TOKEN"
-python main.py --web
-```
-
-打开 [本机管理台](http://127.0.0.1:8765)，用上面的令牌登录。令牌要求 16–256 位可打印 ASCII 字符且不含空格。浏览器使用 sessionStorage 保存令牌，点「退出」清除当前标签页的令牌，后台继续监控。更换环境变量并重启服务可使旧令牌失效。
+- **管理台登录**默认保持 30 天。请使用同一浏览器和地址，允许站点 Cookie。管理员密码以加盐 scrypt 哈希保存，会话标识在服务器端以摘要保存。退出管理台只注销当前会话，修改密码会注销其他会话。忘记密码时，先限制管理端口访问并停止容器，将 `data/admin.db` 移至安全备份位置，再启动并立即设置新密码。自定义路径下此文件与录制数据库同目录。
+- **微博登录**支持网页扫码和 Cookie 登录。二维码只在点击登录后按需加载，等待确认约两分钟，过期后重新获取。Docker 镜像自带无头 Chromium，源码运行请安装 Playwright 浏览器。也可以在浏览器开发者工具的网络面板选择已登录的 weibo.com 请求，复制请求头 Cookie 值，在网页中验证并登录。不要将 Cookie 发给他人。
+- **微博账号管理**支持查看昵称、UID 和可用头像，检查状态、切换或退出账号。管理台退出、刷新或关闭标签页不会中断录制。已有监控在下次轮询使用新登录信息。网页退出微博仅清除本程序保存的登录，不会注销手机上的微博，现有录制进程不受影响。
+- **重启恢复**需要保留整个 `/app/data`。网页优先使用加密保存的微博凭证，缺少缓存文件时才导入环境变量或 YAML 中的 Cookie。退出微博后保存空状态，避免重启自动重新导入。不要在 YAML 或环境中留存多余的明文凭证。Cookie 失效时请重新登录。密钥和密文在同一目录，请勿共享此目录。
 
 - **监控目标**每 5 秒刷新，可按昵称、ID 或标题搜索。直播状态来自微博接口，录制状态表示 FFmpeg 进程仍在运行。初始化完成后可添加 UID、微博主页或直播间链接。新增目标立即开始轮询，关注检查和历史回放补抓在下次启动时执行。
 - **暂停**会结束正在录制的分段并按配置处理文件。暂停期间不会跟踪下播，已启动的回放任务继续运行。恢复时重新检测，同场直播已有文件会保留。网页新增的目标暂停后可以移除，已有文件和历史记录保留。配置文件中的目标请编辑 YAML 移除。
 - **最近场次**展示 SQLite 中按开播时间排序的最近 50 场和回放状态。「待处理」包含尚未下播、暂停或未完成回放抓取的场次。
 - Web 增加的目标和暂停状态仅在 `--web` 模式下加载，保存在 `recording.db_path` 指定的 SQLite 中。YAML 中的同一目标优先。普通命令行模式只使用 YAML 目标。
 
-Docker 用户设置好同一个环境变量后，改用以下命令启动。宿主机仅映射本地端口，保留原有数据卷。
+本地构建 Docker 的用户可用以下命令启动。宿主机仅映射本地端口，保留原有数据卷。
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.web.yml up -d --build

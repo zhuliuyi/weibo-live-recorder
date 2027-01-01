@@ -33,7 +33,7 @@ jobs:
           test -n "$DOCKER_USERNAME" || { echo "::error::Missing DOCKER_USERNAME"; exit 1; }
           test -n "$DOCKER_TOKEN" || { echo "::error::Missing DOCKER_TOKEN"; exit 1; }
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
@@ -46,6 +46,16 @@ jobs:
             -v "$PWD/tests:/app/tests:ro" \
             -v "$PWD/config.example.yaml:/app/config.example.yaml:ro" \
             recorder:test python -m unittest discover -s tests
+          docker run --rm --network none -i recorder:test python - <<'PY'
+          import shutil
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as engine:
+              browser = engine.chromium.launch(executable_path=shutil.which("chromium-headless-shell"))
+              page = browser.new_page()
+              page.set_content("<title>ready</title>")
+              assert page.title() == "ready"
+              browser.close()
+          PY
 
       - name: Publish and verify tags
         env:

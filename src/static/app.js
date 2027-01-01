@@ -11,7 +11,7 @@ const icons = [
   'M12 2a10 10 0 1 0 .01 0 M12 8a4 4 0 1 0 .01 0',
   'M12 3 1 21h22z M12 10v4 M12 17v.2'
 ]
-let token = sessionStorage.getItem('token'), snapshot, historyMode = false, busy = false
+let setup = false, snapshot, historyMode = false, busy = false
 function node(tag, text, cls='') {
   const n = document.createElement(tag)
   n.textContent = text
@@ -34,6 +34,7 @@ function date(ts, full=false) {
 }
 function render() {
   const {targets, history, ready, quality, protocol, record, replay} = snapshot
+  showAccount(snapshot.account)
   $('add').disabled = !ready || busy
   $('settings').textContent = '首选画质 ' + quality + ' · ' + protocol.toUpperCase() +
     '　直播录制 ' + (record?'开启':'关闭') + '　回放下载 ' + (replay?'开启':'关闭') + '　每 5 秒刷新'
@@ -91,30 +92,41 @@ function render() {
   if ($('rows').childElementCount===1)
     $('rows').append(node('div',q?'未找到匹配项':historyMode?'暂无直播记录':'暂无监控目标，点击「添加目标」开始监控','empty'))
 }
-function logout() {
-  token = snapshot = null
-  sessionStorage.removeItem('token')
-  dialog.close()
-  $('login').hidden = false
+function locked(first) {
+  setup = first
+  snapshot = null
+  document.querySelectorAll('dialog[open]').forEach(d=>d.close())
   $('session').hidden = $('console').hidden = true
   $('rows').replaceChildren()
-  $('error').hidden = true
+  $('login').hidden = false
+  $('loginTitle').textContent = first ? '设置管理密码' : '登录管理台'
+  $('hint').textContent = first ? '首次使用，请设置至少 8 位密码。登录后即可绑定微博。' : '登录状态保留 30 天。'
+  $('password').autocomplete = first ? 'new-password' : 'current-password'
+  $('repeat').hidden = !first
+  $('confirmPassword').required = first
+  $('submitLogin').textContent = first ? '设置密码并进入' : '登录'
+}
+async function request(url, options={}) {
+  const headers = {'X-Recorder':'1','Content-Type':'application/json'}
+  const r = await fetch(url,{headers,signal:AbortSignal.timeout(40000),...options})
+  if (r.status===401) locked(false)
+  if (!r.ok) throw new Error(({400:'输入内容格式有误，请检查后重试',401:'登录已过期，请重新登录',
+    403:'管理密码不正确',409:'状态已改变，请刷新页面',413:'输入内容过长',422:'微博登录已失效，请重新获取 Cookie',
+    429:'尝试过于频繁，请稍后再试',502:'暂时无法验证微博账号，请检查网络或 Cookie',503:'监控服务正在初始化'})[r.status] || '请求失败，请重试')
+  return r.json()
+}
+const post = (url,body={})=>request(url,{method:'POST',body:JSON.stringify(body)})
+function error(e) {
+  $('error').hidden = false
+  $('error').textContent = e.message
 }
 async function send(action,key) {
-  if (busy || !token) return
+  if (busy) return
   busy = true
   $('logout').disabled = true
   $('create').querySelector('.primary').disabled = true
   $('feedback').textContent = ''
   $('error').hidden = true
-  const headers = {Authorization:'Bearer '+token,'Content-Type':'application/json'}
-  async function request(url, options={}) {
-    const r = await fetch(url,{headers,signal:AbortSignal.timeout(25000),...options})
-    if (r.status===401) logout()
-    if (!r.ok) throw new Error(({400:'请填写有效的微博 UID 或链接',401:'管理令牌无效',
-      409:'目标已存在或状态已改变',503:'监控服务正在初始化'})[r.status] || '请求失败，请重试')
-    return r.json()
-  }
   try {
     if (action) {
       await request('/api/targets',{method:'POST',body:JSON.stringify({action,key})})
@@ -125,8 +137,7 @@ async function send(action,key) {
       }
     }
     snapshot = await request('/api/status')
-    sessionStorage.setItem('token',token)
-    $('token').value = ''
+    $('login').reset()
     $('login').hidden = true
     $('session').hidden = $('console').hidden = false
     $('sync').textContent = snapshot.ready ? '已同步 '+date(Date.now()/1000) : '初始化中'
@@ -134,7 +145,7 @@ async function send(action,key) {
     const message = dialog.open ? $('feedback') : $('error')
     if (snapshot) $('sync').textContent = '同步失败'
     message.hidden = false
-    message.textContent = e instanceof TypeError ? '连接失败，请检查服务和令牌' : e.message
+    message.textContent = e instanceof TypeError ? '连接失败，请检查服务' : e.message
   } finally {
     busy = false
     $('logout').disabled = false
@@ -148,13 +159,129 @@ function switchTab(history) {
   $('targets').setAttribute('aria-pressed',!history)
   render()
 }
-$('login').onsubmit = e => { e.preventDefault(); token = $('token').value.trim(); send() }
-$('logout').onclick = logout
+$('login').onsubmit = async e => {
+  e.preventDefault()
+  $('submitLogin').disabled = true
+  try {
+    const password = $('password').value
+    if (setup && password !== $('confirmPassword').value) throw new Error('两次输入的密码不一致')
+    await post('/api/auth/'+(setup?'setup':'login'),{password})
+    await send()
+  } catch(e) { error(e) }
+  finally { $('submitLogin').disabled = false }
+}
+$('logout').onclick = async () => {
+  try { await post('/api/auth/logout'); location.reload() } catch(e) { error(e) }
+}
+$('passwordBtn').onclick = ()=>{ $('pwError').textContent=''; $('passwordDialog').showModal() }
+$('changePassword').onsubmit = async e=>{
+  e.preventDefault()
+  try {
+    const password = $('next').value
+    if (password !== $('again').value) throw new Error('两次输入的密码不一致')
+    await post('/api/auth/change',{current:$('current').value,password})
+    $('passwordDialog').close()
+    alert('管理密码已更新')
+  } catch(e) { $('pwError').textContent=e.message }
+}
+$('passwordDialog').onclose = ()=>$('changePassword').reset()
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close())
 $('add').onclick = () => { $('feedback').textContent=''; dialog.showModal(); $('raw').focus() }
 $('close').onclick = () => dialog.close()
 $('create').onsubmit = e => { e.preventDefault(); send('add',$('raw').value) }
 $('history').onclick = () => switchTab(true)
 $('targets').onclick = () => switchTab(false)
 $('query').oninput = render
-send()
-setInterval(()=>{ if (snapshot && !dialog.open && !document.hidden) send() },5000)
+const accountDialog = $('accountDialog')
+const accountStates = {online:'已登录', guest:'访客模式 · 仅能监控公开直播', expired:'登录已失效，请重新登录',unknown:'暂时无法验证登录状态'}
+function showAccount(a) {
+  const title = a.name ? a.name + ' · UID ' + a.uid : '微博账号'
+  $('accountName').textContent = title
+  $('accountInfo').textContent = accountStates[a.state]
+  $('accountInfo').className = a.state==='expired' ? 'warn' : ''
+  $('identity').textContent = title+' · '+accountStates[a.state]
+  $('accountBtn').textContent = a.state==='online'?'管理账号':'登录微博'
+  $('controls').hidden = a.state==='guest'
+  $('avatar').hidden = !a.avatar
+  if (a.avatar && $('avatar').src!==a.avatar) $('avatar').src=a.avatar
+  if (!a.avatar) $('avatar').removeAttribute('src')
+}
+let scanId = 0
+const accountRequest = (action,data)=>post('/api/account/'+action,data)
+function clearQR() {
+  scanId++
+  $('qr').hidden=true
+  $('qr').removeAttribute('src')
+  $('scanStatus').textContent=''
+}
+async function tab(scan) {
+  clearQR()
+  const id=scanId
+  $('scanTab').setAttribute('aria-pressed',scan)
+  $('cookieTab').setAttribute('aria-pressed',!scan)
+  $('scanPanel').hidden=!scan
+  $('cookiePanel').hidden=scan
+  $('accountError').textContent=''
+  try {
+    if (!scan) return await accountRequest('cancel')
+    $('cookiePanel').reset()
+    $('scanStatus').textContent='正在获取二维码…'
+    await accountRequest('scan')
+    while (id===scanId) {
+      await new Promise(resolve=>setTimeout(resolve,1800))
+      if (id!==scanId) return
+      const result=await accountRequest('qr-status')
+      if (id!==scanId) return
+      if (result.state==='done') {
+        accountDialog.close()
+        await send()
+        return
+      }
+      if (result.state==='waiting') {
+        if ($('qr').hidden) $('qr').src='data:image/png;base64,'+result.image
+        $('qr').hidden=false
+        $('scanStatus').textContent='等待扫码确认'
+      } else if (result.state==='checking') {
+        $('qr').hidden=true
+        $('scanStatus').textContent='正在验证微博账号…'
+      } else if (result.state!=='loading') throw new Error('二维码已过期或不可用，请重试或使用 Cookie 登录')
+    }
+  } catch(e) {
+    if (id===scanId) { clearQR(); $('accountError').textContent=e.message }
+  }
+}
+$('accountBtn').onclick=()=>{
+  accountDialog.showModal()
+  tab(snapshot.account.state!=='online')
+}
+$('scanTab').onclick=$('refreshQR').onclick=()=>tab(true)
+$('cookieTab').onclick=()=>tab(false)
+accountDialog.onclose=()=>{
+  clearQR()
+  $('cookiePanel').reset()
+  accountRequest('cancel').catch(()=>{})
+}
+async function updateAccount(action, data) {
+  $('accountError').textContent=''
+  $('accountDialog').querySelectorAll('button').forEach(b=>b.disabled=true)
+  try {
+    const profile=await accountRequest(action,data)
+    if (!snapshot) return
+    snapshot.account=profile
+    showAccount(profile)
+    if (action!=='check') accountDialog.close()
+  } catch(e) { $('accountError').textContent=e.message }
+  finally { $('accountDialog').querySelectorAll('button').forEach(b=>b.disabled=false) }
+}
+$('cookiePanel').onsubmit=e=>{
+  e.preventDefault()
+  updateAccount('cookie',{cookie:$('cookieValue').value})
+  $('cookiePanel').reset()
+}
+$('checkAccount').onclick=()=>updateAccount('check')
+$('signOut').onclick=()=>{
+  if (confirm('清除录制台保存的微博登录信息并切换为访客模式？')) updateAccount('logout')
+}
+sessionStorage.removeItem('token')
+request('/api/auth/state').then(s=>s.loggedIn?send():locked(s.setup)).catch(error)
+setInterval(()=>{ if (snapshot && !document.querySelector('dialog[open]') && !document.hidden) send() },5000)

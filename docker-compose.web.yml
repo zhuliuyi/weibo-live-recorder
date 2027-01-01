@@ -1,8 +1,6 @@
 services:
   weibo-live-recorder:
     command: ["python", "main.py", "--web", "--web-host", "0.0.0.0"]
-    environment:
-      WEIBO_WEB_TOKEN: ${WEIBO_WEB_TOKEN:?请先设置管理令牌}
     ports:
       - "127.0.0.1:8765:8765"
     stop_grace_period: 2m
