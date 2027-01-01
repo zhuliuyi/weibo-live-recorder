@@ -110,6 +110,10 @@ async function request(url, options={}) {
   const headers = {'X-Recorder':'1','Content-Type':'application/json'}
   const r = await fetch(url,{headers,signal:AbortSignal.timeout(40000),...options})
   if (r.status===401) locked(false)
+  if (!r.ok && url.startsWith('/api/account/') && r.headers.get('Content-Type')?.includes('application/json')) {
+    const failure = await r.json()
+    throw new Error(failure.message || '微博登录失败，请重试')
+  }
   if (!r.ok) throw new Error(({400:'输入内容格式有误，请检查后重试',401:'登录已过期，请重新登录',
     403:'管理密码不正确',409:'状态已改变，请刷新页面',413:'输入内容过长',422:'微博登录已失效，请重新获取 Cookie',
     429:'尝试过于频繁，请稍后再试',502:'暂时无法验证微博账号，请检查网络或 Cookie',503:'监控服务正在初始化'})[r.status] || '请求失败，请重试')
@@ -193,14 +197,14 @@ $('history').onclick = () => switchTab(true)
 $('targets').onclick = () => switchTab(false)
 $('query').oninput = render
 const accountDialog = $('accountDialog')
-const accountStates = {online:'已登录', guest:'访客模式 · 仅能监控公开直播', expired:'登录已失效，请重新登录',unknown:'暂时无法验证登录状态'}
+const accountStates = {online:'已登录', guest:'访客模式 · 仅能监控公开直播', expired:'登录已失效，请重新登录',unknown:'登录信息已保存，等待验证'}
 function showAccount(a) {
-  const title = a.name ? a.name + ' · UID ' + a.uid : '微博账号'
+  const title = (a.name || '微博账号') + (a.uid ? ' · UID ' + a.uid : '')
   $('accountName').textContent = title
   $('accountInfo').textContent = accountStates[a.state]
-  $('accountInfo').className = a.state==='expired' ? 'warn' : ''
-  $('identity').textContent = title+' · '+accountStates[a.state]
-  $('accountBtn').textContent = a.state==='online'?'管理账号':'登录微博'
+  $('accountInfo').className = ['expired','unknown'].includes(a.state) ? 'warn' : ''
+  $('identity').textContent = title+' · '+accountStates[a.state]+(a.detail ? '。'+a.detail : '')
+  $('accountBtn').textContent = ['online','unknown'].includes(a.state)?'管理账号':'登录微博'
   $('controls').hidden = a.state==='guest'
   $('avatar').hidden = !a.avatar
   if (a.avatar && $('avatar').src!==a.avatar) $('avatar').src=a.avatar
@@ -233,8 +237,10 @@ async function tab(scan) {
       const result=await accountRequest('qr-status')
       if (id!==scanId) return
       if (result.state==='done') {
-        accountDialog.close()
+        clearQR()
         await send()
+        if (snapshot?.account.state==='unknown') await tab(false)
+        else accountDialog.close()
         return
       }
       if (result.state==='waiting') {
@@ -244,7 +250,7 @@ async function tab(scan) {
       } else if (result.state==='checking') {
         $('qr').hidden=true
         $('scanStatus').textContent='正在验证微博账号…'
-      } else if (result.state!=='loading') throw new Error('二维码已过期或不可用，请重试或使用 Cookie 登录')
+      } else if (result.state!=='loading') throw new Error(result.message || '扫码未完成，请重新获取二维码')
     }
   } catch(e) {
     if (id===scanId) { clearQR(); $('accountError').textContent=e.message }
@@ -252,7 +258,7 @@ async function tab(scan) {
 }
 $('accountBtn').onclick=()=>{
   accountDialog.showModal()
-  tab(snapshot.account.state!=='online')
+  tab(['guest','expired'].includes(snapshot.account.state))
 }
 $('scanTab').onclick=$('refreshQR').onclick=()=>tab(true)
 $('cookieTab').onclick=()=>tab(false)
@@ -269,7 +275,7 @@ async function updateAccount(action, data) {
     if (!snapshot) return
     snapshot.account=profile
     showAccount(profile)
-    if (action!=='check') accountDialog.close()
+    if (action!=='check' && profile.state!=='unknown') accountDialog.close()
   } catch(e) { $('accountError').textContent=e.message }
   finally { $('accountDialog').querySelectorAll('button').forEach(b=>b.disabled=false) }
 }

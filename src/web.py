@@ -127,7 +127,7 @@ def create_app(monitor: WeiboLiveMonitor) -> web.Application:
         return await admin.logout(request)
 
     app = web.Application(middlewares=[protect], client_max_size=32768)
-    app.on_cleanup.extend([account.cancel, admin.close])
+    app.on_cleanup.extend([account.close, admin.close])
     app.router.add_get("/api/auth/state", admin.state)
     app.router.add_post("/api/auth/logout", sign_out)
     app.router.add_post("/api/auth/{action:setup|login|change}", admin.login)
