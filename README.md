@@ -58,3 +58,44 @@ python main.py
 cp config.example.yaml config.yaml
 docker compose up -d --build
 ```
+
+### Web 管理界面
+
+使用 Python 3.10+。按上文安装依赖并准备好 `config.yaml`。Web 模式允许设置 `targets: []`，之后从网页逐个添加。无桌面环境请设置 `auth.enable_qr_login: false`。已有同配置的命令行监控实例时，请先停止它，避免重复录制。
+
+在 Bash 中生成一个随机管理令牌并启动服务。令牌只在当前终端显示，请妥善保存。
+
+```bash
+export WEIBO_WEB_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+printf '%s\n' "$WEIBO_WEB_TOKEN"
+python main.py --web
+```
+
+打开 [本机管理台](http://127.0.0.1:8765)，用上面的令牌登录。令牌要求 16–256 位可打印 ASCII 字符且不含空格。浏览器使用 sessionStorage 保存令牌，点「退出」清除当前标签页的令牌，后台继续监控。更换环境变量并重启服务可使旧令牌失效。
+
+- **监控目标**每 5 秒刷新，可按昵称、ID 或标题搜索。直播状态来自微博接口，录制状态表示 FFmpeg 进程仍在运行。初始化完成后可添加 UID、微博主页或直播间链接。新增目标立即开始轮询，关注检查和历史回放补抓在下次启动时执行。
+- **暂停**会结束正在录制的分段并按配置处理文件。暂停期间不会跟踪下播，已启动的回放任务继续运行。恢复时重新检测，同场直播已有文件会保留。网页新增的目标暂停后可以移除，已有文件和历史记录保留。配置文件中的目标请编辑 YAML 移除。
+- **最近场次**展示 SQLite 中按开播时间排序的最近 50 场和回放状态。「待处理」包含尚未下播、暂停或未完成回放抓取的场次。
+- Web 增加的目标和暂停状态仅在 `--web` 模式下加载，保存在 `recording.db_path` 指定的 SQLite 中。YAML 中的同一目标优先。普通命令行模式只使用 YAML 目标。
+
+Docker 用户设置好同一个环境变量后，改用以下命令启动。宿主机仅映射本地端口，保留原有数据卷。
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.web.yml up -d --build
+```
+
+远程服务器推荐使用 SSH 转发，例如 `ssh -N -L 8765:127.0.0.1:8765 user@server`。自定义监听地址和端口可使用 `--web-host`、`--web-port`。服务本身使用 HTTP，请勿直接暴露到公网。管理接口不提供原始日志、Cookie、媒体地址和文件路径。服务器的日志、回放列表、数据库及通知可能包含带签名的地址，请限制访问。
+
+### 验证
+
+```bash
+python -m unittest discover -s tests
+```
+
+详见[代码审查记录](REVIEW.md)。
+
+在使用内部 CA 的构建环境中，若 pip 无法验证 PyPI 证书链，可用 BuildKit 临时挂载可信的 PEM 证书包（只需公共证书）。例如：
+
+```bash
+docker build --secret id=ca,src=/etc/ssl/certs/ca-certificates.crt -t weibo-recorder:local .
+```

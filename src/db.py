@@ -29,6 +29,9 @@ class RecordDB:
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS web_targets (
+                key TEXT PRIMARY KEY, raw TEXT, paused INTEGER NOT NULL
+            )""")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS broadcasts (
@@ -240,3 +243,31 @@ class RecordDB:
                 if r["replay_status"] in ("downloaded", "recorded_url"):
                     return True
             return False
+
+    def web_targets(self) -> list[sqlite3.Row]:
+        with self._lock, self._connect() as conn:
+            return conn.execute("SELECT key, raw, paused FROM web_targets").fetchall()
+
+    def save_target(self, key: str, raw: str | None, paused: bool) -> None:
+        with self._lock, self._connect() as conn:
+            if raw is None and not paused:
+                conn.execute("DELETE FROM web_targets WHERE key=?", (key,))
+            else:
+                conn.execute("INSERT OR REPLACE INTO web_targets VALUES (?, ?, ?)", (key, raw, paused))
+
+    def recent(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            return [dict(row) for row in conn.execute("""
+                SELECT nickname, title, start_time, replay_status, live_id
+                FROM broadcasts ORDER BY start_time DESC LIMIT 50
+            """)]
+
+    def replace_live_file(self, key: str, old: str, new: str) -> None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT live_files FROM broadcasts WHERE broadcast_key=?", (key,)).fetchone()
+            if row:
+                paths = json.loads(row["live_files"])
+                if old in paths:
+                    paths[paths.index(old)] = new
+                    conn.execute("UPDATE broadcasts SET live_files=?, updated_at=? WHERE broadcast_key=?",
+                                 (json.dumps(paths, ensure_ascii=False), _utc_now_iso(), key))

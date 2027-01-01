@@ -172,8 +172,10 @@ def rank_stream_candidates(
     return expanded
 
 
-def pick_best_replay_url(replay_dict: dict[str, Any] | None, *, quality_pref: str = "origin") -> str | None:
+def pick_best_replay_url(replay_dict: dict[str, Any] | str | None, *, quality_pref: str = "origin") -> str | None:
     """从 replay_url 字典中按画质优先级挑选回放地址（修复原项目默认选 ld 的问题）。"""
+    if isinstance(replay_dict, str) and replay_dict.startswith(("https://", "http://")):
+        return replay_dict
     if not isinstance(replay_dict, dict):
         return None
     if quality_pref == "hd":
@@ -230,6 +232,8 @@ def _extract_media_replay_url(page_info: dict[str, Any], *, quality_pref: str = 
             if isinstance(val, str) and val.startswith("http"):
                 return val
         nested = media.get("replay_url")
+        if isinstance(nested, str) and nested.startswith(("https://", "http://")):
+            return nested
         if isinstance(nested, dict):
             return pick_best_replay_url(nested, quality_pref=quality_pref)
 
@@ -371,7 +375,7 @@ class WeiboLiveAPI:
         url = f"https://weibo.com/ajax/profile/info?uid={uid}"
         status, data, _ = await self._get_json(url, referer=f"https://weibo.com/u/{uid}")
         if status == 200 and data and data.get("ok") == 1:
-            user = data.get("data", {}).get("user", {})
+            user = (data.get("data") or {}).get("user") or {}
             nickname = user.get("screen_name") or uid
             following = user.get("following")
             return nickname, following if isinstance(following, bool) else None
@@ -421,7 +425,8 @@ class WeiboLiveAPI:
             title = item.get("desc") or item.get("title") or ""
             start_time = int(item.get("create_time") or item.get("start_time") or 0)
             live_status = item.get("status")
-            is_live_flag = live_status in (1, "1")
+            if live_status is not None:
+                is_live_flag = live_status in (1, "1")
             if is_live_flag:
                 stream_info = item.get("stream_info") or {}
                 pull = stream_info.get("pull") or {}
@@ -444,7 +449,8 @@ class WeiboLiveAPI:
                 title = title or rd.get("title") or ""
                 start_time = start_time or int(rd.get("start_time") or 0)
                 st = rd.get("status")
-                is_live_flag = st in (1, "1")
+                if st is not None:
+                    is_live_flag = st in (1, "1")
                 if is_live_flag:
                     candidates.extend(_extract_media_live_streams(rd, "show_pc_live"))
             elif is_live_flag is None:
@@ -454,6 +460,8 @@ class WeiboLiveAPI:
                     error_message=err or e2 or "双直播接口均未返回有效数据",
                 )
 
+        if is_live_flag is None:
+            return LiveCheckResult(state=LiveState.ERROR, live_id=live_id, error_message="直播状态缺失")
         if not is_live_flag:
             return LiveCheckResult(
                 state=LiveState.OFFLINE,
@@ -505,7 +513,9 @@ class WeiboLiveAPI:
                 error_message=err or f"mymblog 异常: ok={data.get('ok') if data else None}",
             )
 
-        items = (data.get("data") or {}).get("list") or []
+        items = (data.get("data") or {}).get("list")
+        if not isinstance(items, list):
+            return LiveCheckResult(state=LiveState.ERROR, uid=uid, error_message="微博列表缺失")
         if not items:
             return LiveCheckResult(state=LiveState.OFFLINE, uid=uid)
 
@@ -519,7 +529,7 @@ class WeiboLiveAPI:
             live_status = media.get("live_status", 0)
             is_top = 1 if item.get("isTop") else 0
             # 排序：live_status in (1,2) 最优先；其次非置顶；最后按时间顺序
-            priority = 0 if live_status in (1, 2) else 1
+            priority = 0 if live_status in (1, 2, "1", "2") else 1
             live_candidates.append((priority, is_top, item))
 
         if not live_candidates:
@@ -528,6 +538,7 @@ class WeiboLiveAPI:
         live_candidates.sort(key=lambda x: (x[0], x[1]))
 
         # 对最多前 3 个直播候选做二次精确校验，避免被旧直播卡住
+        detail_error = None
         for _, _, item in live_candidates[:3]:
             page_info = item.get("page_info") or {}
             media = page_info.get("media_info") or {}
@@ -553,8 +564,10 @@ class WeiboLiveAPI:
                     detail.start_time = detail.start_time or start_ts
                     detail.title = detail.title or (page_info.get("page_title") or "")
                     return detail
+                if detail.state == LiveState.ERROR:
+                    detail_error = detail
                 # 如果二次接口暂时出错但 mymblog 明确显示正在播且有流，兜底使用 mymblog
-                if detail.state == LiveState.ERROR and mblog_live_status in (1, 2) and mblog_streams:
+                if detail.state == LiveState.ERROR and mblog_live_status in (1, 2, "1", "2") and mblog_streams:
                     ranked = rank_stream_candidates(
                         mblog_streams,
                         quality_pref=self.quality_pref,
@@ -571,7 +584,7 @@ class WeiboLiveAPI:
                         start_time=start_ts,
                         streams=ranked,
                     )
-            elif mblog_live_status in (1, 2) and mblog_streams:
+            elif mblog_live_status in (1, 2, "1", "2") and mblog_streams:
                 ranked = rank_stream_candidates(
                     mblog_streams,
                     quality_pref=self.quality_pref,
@@ -588,7 +601,7 @@ class WeiboLiveAPI:
                     streams=ranked,
                 )
 
-        return LiveCheckResult(state=LiveState.OFFLINE, uid=uid)
+        return detail_error or LiveCheckResult(state=LiveState.OFFLINE, uid=uid)
 
     async def get_replay_url_once(
         self,
@@ -669,7 +682,7 @@ class WeiboLiveAPI:
                         matched = True
                     elif object_id and item_oid == str(object_id):
                         matched = True
-                    elif start_time and not (valid_live_id or valid_status_id or object_id):
+                    elif start_time and obj_type == "live" and not (valid_live_id or valid_status_id or object_id):
                         created_ts = int(parse_weibo_time(item.get("created_at")).timestamp())
                         if abs(created_ts - start_time) <= 1800:
                             matched = True
@@ -713,7 +726,7 @@ class WeiboLiveAPI:
                 is_live_like = page_info.get("object_type") == "live" or bool(media.get("live_id"))
                 if not is_live_like:
                     continue
-                if media.get("live_status") in (1, 2):
+                if media.get("live_status") in (1, 2, "1", "2"):
                     continue  # 仍在直播中，不作为回放处理
                 replay_url = _extract_media_replay_url(page_info, quality_pref=self.quality_pref)
                 replays.append(

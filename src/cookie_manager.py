@@ -55,7 +55,7 @@ def cookies_to_header(cookies: list[dict[str, Any]], target_url: str | None = No
             continue
         if host:
             domain = (c.get("domain") or "").lstrip(".").lower()
-            if domain and host != domain and not host.endswith("." + domain):
+            if not domain or (host != domain and not host.endswith("." + domain)):
                 continue
         seen.add(name)
         pairs.append(f"{name}={value}")
@@ -144,6 +144,7 @@ class CookieManager:
                             "X-Requested-With": "XMLHttpRequest",
                             "Cookie": pc_cookie,
                         },
+                        allow_redirects=False,
                         proxy=self.proxy,
                     ) as resp:
                         if resp.status == 200:
@@ -156,9 +157,7 @@ class CookieManager:
                     logger.debug("PC 端 Cookie 校验异常: %s", e)
 
             # 2) 回退校验移动端接口
-            m_cookie = cookies_to_header(cookies, "https://m.weibo.cn/") or cookies_to_header(
-                cookies
-            )
+            m_cookie = cookies_to_header(cookies, "https://m.weibo.cn/")
             if m_cookie:
                 try:
                     async with session.get(
@@ -169,6 +168,7 @@ class CookieManager:
                             "X-Requested-With": "XMLHttpRequest",
                             "Cookie": m_cookie,
                         },
+                        allow_redirects=False,
                         proxy=self.proxy,
                     ) as resp:
                         if resp.status == 200:
@@ -199,7 +199,7 @@ class CookieManager:
                     context = browser.new_context()
                     page = context.new_page()
                     page.goto("https://passport.weibo.com/sso/signin", wait_until="networkidle")
-                    page.wait_for_url("https://weibo.com/**", timeout=0)
+                    page.wait_for_url("https://weibo.com/**", timeout=120000)
                     page.wait_for_load_state("networkidle", timeout=20000)
                     cookies = context.cookies(["https://weibo.com", "https://m.weibo.cn"])
                     browser.close()
@@ -272,5 +272,5 @@ class CookieManager:
         if allow_third_party:
             return cookies_to_header(self._cookies)
         if is_weibo_cdn_domain(url):
-            return cookies_to_header(self._cookies, url) or cookies_to_header(self._cookies)
+            return cookies_to_header(self._cookies, url)
         return ""

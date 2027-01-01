@@ -61,6 +61,8 @@ def start_ffmpeg_record(
     - 仅在输出 MP4 时启用 aac_adtstoasc，TS/FLV/MKV 原生抗崩溃
     - 支持 stdin 发送 'q' 优雅收尾
     """
+    if not stream_url.startswith(("http://", "https://")):
+        raise ValueError("仅支持 HTTP(S) 媒体地址")
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     log_path = output_path.with_suffix(output_path.suffix + ".log")
@@ -74,6 +76,7 @@ def start_ffmpeg_record(
         "-hide_banner",
         "-loglevel", "warning",
         "-y",
+        "-protocol_whitelist", "http,https,tcp,tls,crypto",
         "-headers", headers_str,
         "-rw_timeout", "15000000",  # 15s 读写超时
     ]
@@ -101,13 +104,17 @@ def start_ffmpeg_record(
     cmd.append(str(output_path))
 
     log_fp = open(log_path, "w", encoding="utf-8")
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=log_fp,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=log_fp,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception:
+        log_fp.close()
+        raise
     return FFmpegProcess(proc=proc, output_path=output_path, log_path=log_path, log_fp=log_fp)
 
 
@@ -131,6 +138,8 @@ def stop_ffmpeg_gracefully(ff: FFmpegProcess, timeout: int = 8) -> int | None:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=3)
+    if proc.stdin:
+        proc.stdin.close()
     ff.close_log()
     return proc.returncode
 

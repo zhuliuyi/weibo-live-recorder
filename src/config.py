@@ -144,7 +144,7 @@ def _merge_dataclass(cls: type, data: dict[str, Any] | None) -> Any:
     return cls(**filtered)
 
 
-def load_config(config_path: str | Path = "config.yaml") -> AppConfig:
+def load_config(config_path: str | Path = "config.yaml", *, allow_empty: bool = False) -> AppConfig:
     path = Path(config_path)
     if not path.exists():
         raise FileNotFoundError(
@@ -154,7 +154,9 @@ def load_config(config_path: str | Path = "config.yaml") -> AppConfig:
         raw = yaml.safe_load(f) or {}
 
     raw_targets = raw.get("targets") or raw.get("uids") or []
-    if not raw_targets:
+    if not isinstance(raw_targets, list):
+        raise ValueError("targets 必须是列表")
+    if not raw_targets and not allow_empty:
         raise ValueError("配置文件中未设置 targets（或 uids）监控目标")
 
     targets: list[Target] = []

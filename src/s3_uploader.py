@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 def _build_s3_client(s3_cfg: dict[str, Any]):
     import boto3
+    from botocore import UNSIGNED
     from botocore.config import Config
 
     conf_kwargs: dict[str, Any] = {
@@ -19,7 +20,7 @@ def _build_s3_client(s3_cfg: dict[str, Any]):
         "retries": {"max_attempts": 5, "mode": "standard"},
     }
     sig = s3_cfg.get("signature_version", "s3v4")
-    conf_kwargs["signature_version"] = None if sig == "unsigned" else sig
+    conf_kwargs["signature_version"] = UNSIGNED if sig == "unsigned" else sig
     user_agent = s3_cfg.get("custom_user_agent", "")
     if user_agent:
         conf_kwargs["user_agent"] = user_agent

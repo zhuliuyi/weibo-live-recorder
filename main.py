@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import sys
 from logging.handlers import RotatingFileHandler
@@ -39,7 +40,7 @@ def setup_logging(log_dir: Path, debug: bool = False) -> None:
 
 
 async def _run_main(args: argparse.Namespace) -> None:
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, allow_empty=args.web)
     if args.login:
         cm = CookieManager(cfg.auth, proxy=cfg.monitor.proxy)
         await cm.force_qr_login()
@@ -57,14 +58,33 @@ async def _run_main(args: argparse.Namespace) -> None:
         except NotImplementedError:
             pass  # Windows 环境下回退到 KeyboardInterrupt
 
-    await monitor.run()
+    if not args.web:
+        await monitor.run()
+        return
+
+    from aiohttp import web
+    from src.web import create_app
+
+    app = create_app(monitor, os.getenv("WEIBO_WEB_TOKEN", ""))
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, args.web_host, args.web_port).start()
+        logging.info("管理界面 http://%s:%d", args.web_host, args.web_port)
+        await monitor.run()
+    finally:
+        await runner.cleanup()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="微博直播监控、最高画质录制与自动回放下载工具")
     parser.add_argument("-c", "--config", default="config.yaml", help="配置文件路径（默认 config.yaml）")
-    parser.add_argument("--login", action="store_true", help="强制弹出浏览器扫码登录并加密保存 Cookie")
-    parser.add_argument("--check-once", action="store_true", help="仅检测一次所有目标状态与最高画质流地址后退出")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--web", action="store_true", help="启动监控及 Web 管理界面")
+    parser.add_argument("--web-host", default="127.0.0.1")
+    parser.add_argument("--web-port", type=int, default=8765)
+    mode.add_argument("--login", action="store_true", help="强制弹出浏览器扫码登录并加密保存 Cookie")
+    mode.add_argument("--check-once", action="store_true", help="仅检测一次所有目标状态与最高画质流地址后退出")
     parser.add_argument("--debug", action="store_true", help="输出 DEBUG 级日志")
     args = parser.parse_args()
 

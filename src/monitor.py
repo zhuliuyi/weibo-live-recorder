@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import time
@@ -24,6 +25,10 @@ class TargetRuntime:
     target: Target
     nickname: str = ""
     active: bool = False
+    paused: bool = False
+    last_check: int = 0
+    state: str = "waiting"
+    exhausted: bool = False
     broadcast_key: str = ""
     info: LiveCheckResult | None = None
     ff: FFmpegProcess | None = None
@@ -59,14 +64,56 @@ class WeiboLiveMonitor:
             for t in cfg.targets
         }
         self._bg_tasks: set[asyncio.Task[object]] = set()
+        self.workers: dict[str, asyncio.Task] = {}
+        self.ready = False
+        self._finishing: set[asyncio.Task] = set()
+        self._replays: set[str] = set()
         self._stop_event = asyncio.Event()
-        self._last_auth_refresh_ts = 0.0
+        self._last_auth_refresh_ts = float("-inf")
 
     def _spawn(self, coro) -> asyncio.Task[object]:
         task = asyncio.create_task(coro)
         self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
+        task.add_done_callback(self._background_done)
         return task
+
+    def _finish_task(self, coro) -> asyncio.Task:
+        task = self._spawn(coro)
+        self._finishing.add(task)
+        task.add_done_callback(self._finishing.discard)
+        return task
+
+    def _background_done(self, task: asyncio.Task) -> None:
+        self._bg_tasks.discard(task)
+        if not task.cancelled() and task.exception():
+            logger.error("后台任务异常", exc_info=task.exception())
+
+    def start_target(self, rt: TargetRuntime) -> None:
+        rt.paused = False
+        rt.state = "waiting"
+        self.workers[rt.target.key] = asyncio.create_task(self._monitor_target(rt))
+
+    async def pause_target(self, rt: TargetRuntime) -> None:
+        rt.paused = True
+        task = self.workers.pop(rt.target.key, None)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if rt.ff:
+            await self._stop_segment(rt)
+        rt.active = False
+        rt.offline_streak = 0
+        rt.info = None
+
+    async def _stop_segment(self, rt: TargetRuntime) -> None:
+        ff = rt.ff
+        if ff:
+            rt.ff = None
+            await asyncio.shield(self._finish_task(self._close_segment(rt.broadcast_key, ff)))
+
+    async def _close_segment(self, key: str, ff: FFmpegProcess) -> None:
+        await asyncio.to_thread(stop_ffmpeg_gracefully, ff)
+        self._finish_task(self._finalize_file(key, ff.output_path))
 
     def _record_dir_for(self, target: Target) -> Path:
         return Path(self.cfg.recording.record_dir) / target.dir_name
@@ -91,7 +138,9 @@ class WeiboLiveMonitor:
                 ffmpeg_path=self.cfg.recording.ffmpeg_path,
                 keep_raw=self.cfg.recording.keep_raw_after_remux,
             )
-        if final_path.exists():
+        if final_path != raw_path:
+            self.db.replace_live_file(broadcast_key, str(raw_path), str(final_path))
+        if final_path.exists() and final_path.stat().st_size:
             uploaded = await upload_file_if_enabled(final_path, self.cfg.s3)
             if uploaded:
                 self.db.mark_file_uploaded(broadcast_key, str(final_path))
@@ -107,7 +156,19 @@ class WeiboLiveMonitor:
         with open(save_path, "a", encoding="utf-8") as f:
             f.write(line)
 
-    async def _download_replay_and_finish(
+    async def _download_replay_and_finish(self, **kwargs) -> None:
+        key = kwargs["broadcast_key"]
+        if key in self._replays or self.db.is_replay_done(
+            broadcast_key=key, live_id=kwargs["live_id"], status_id=kwargs["status_id"]
+        ):
+            return
+        self._replays.add(key)
+        try:
+            await self._download_replay(**kwargs)
+        finally:
+            self._replays.discard(key)
+
+    async def _download_replay(
         self,
         *,
         target: Target,
@@ -146,8 +207,12 @@ class WeiboLiveMonitor:
             referer="https://weibo.com/",
             is_live=False,
         )
-        rc = await asyncio.to_thread(ff.proc.wait)
-        ff.close_log()
+        try:
+            while ff.poll() is None:
+                await asyncio.sleep(0.5)
+            rc = ff.proc.returncode
+        finally:
+            await asyncio.to_thread(stop_ffmpeg_gracefully, ff)
 
         min_bytes = max(1, int(self.cfg.recording.min_valid_size_kb)) * 1024
         size = out_path.stat().st_size if out_path.exists() else 0
@@ -237,6 +302,8 @@ class WeiboLiveMonitor:
                 )
                 await asyncio.sleep(delay)
 
+        if broadcast_key in self._replays or self.db.is_replay_done(broadcast_key=broadcast_key):
+            return
         self.db.mark_replay_result(broadcast_key, replay_status="not_found")
         msg = f"【回放获取失败】\n博主：{nickname}\n直播ID：{info.live_id or '-'}\n已重试 {attempts} 次，可能已删除或尚未生成。"
         logger.warning("[%s] %s", nickname, msg.replace("\n", " | "))
@@ -262,6 +329,15 @@ class WeiboLiveMonitor:
         out_path = self._record_dir_for(rt.target) / self._build_filename(
             "Live", rt.nickname, start_dt, ext, part=rt.part_index
         )
+        # 同场重启程序或恢复监控时保留已有分段（包括转封装后的文件）。
+        previous = self.db.get_broadcast(rt.broadcast_key)
+        used = set(json.loads(previous["live_files"])) if previous else set()
+        while (out_path.exists() or out_path.with_suffix(".mp4").exists()
+               or str(out_path) in used or str(out_path.with_suffix(".mp4")) in used):
+            rt.part_index += 1
+            out_path = self._record_dir_for(rt.target) / self._build_filename(
+                "Live", rt.nickname, start_dt, ext, part=rt.part_index
+            )
         referer = (
             f"https://weibo.com/l/wblive/p/show/{info.live_id}"
             if info.live_id
@@ -289,27 +365,23 @@ class WeiboLiveMonitor:
         )
 
     async def _finish_live_session(self, rt: TargetRuntime) -> None:
-        ff = rt.ff
         info = rt.info or LiveCheckResult(state=LiveState.OFFLINE, uid=rt.target.uid)
         broadcast_key = rt.broadcast_key
         nickname = rt.nickname
         start_dt = datetime.fromtimestamp(info.start_time) if info.start_time else datetime.now()
 
-        rt.ff = None
         rt.active = False
         rt.offline_streak = 0
         rt.restart_count = 0
         rt.part_index = 1
 
-        if ff is not None:
-            await asyncio.to_thread(stop_ffmpeg_gracefully, ff)
-            self._spawn(self._finalize_file(broadcast_key, ff.output_path))
+        await self._stop_segment(rt)
 
         self.db.mark_live_ended(broadcast_key, int(time.time()))
         end_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        await self.notifier.notify(
+        self._spawn(self.notifier.notify(
             f"【下播通知】\n博主：{nickname}\n直播ID：{info.live_id or '-'}\n下播时间：{end_str}"
-        )
+        ))
         logger.info("[%s] 确认下播，已启动后台回放抓取任务", nickname)
 
         # 非阻塞：立即在后台抓回放
@@ -344,9 +416,16 @@ class WeiboLiveMonitor:
         while not self._stop_event.is_set():
             try:
                 res = await self._check_target_once(rt)
+                rt.last_check = int(time.time())
+                rt.state = res.state.value
+                if (res.state == LiveState.LIVE and rt.active and rt.info
+                        and rt.info.live_id and res.live_id and rt.info.live_id != res.live_id):
+                    await self._finish_live_session(rt)
                 if res.nickname:
                     rt.nickname = res.nickname
 
+                if res.state in (LiveState.ERROR, LiveState.AUTH_EXPIRED):
+                    rt.offline_streak = 0
                 if res.state == LiveState.AUTH_EXPIRED:
                     if not rt.auth_warned:
                         rt.auth_warned = True
@@ -369,7 +448,7 @@ class WeiboLiveMonitor:
                     rt.offline_streak = 0
                     if not rt.active:
                         # 新开播
-                        rt.active = True
+                        rt.exhausted = False
                         rt.info = res
                         rt.part_index = 1
                         rt.restart_count = 0
@@ -390,22 +469,26 @@ class WeiboLiveMonitor:
                             title=res.title,
                             start_time=res.start_time or int(time.time()),
                         )
+                        rt.active = True
                         best_desc = (
                             f"{res.streams[0].quality}/{res.streams[0].protocol}"
                             if res.streams
                             else "无可用流"
                         )
-                        await self.notifier.notify(
+                        self._spawn(self.notifier.notify(
                             f"【开播通知】\n博主：{rt.nickname}\n标题：{res.title or '-'}\n"
                             f"直播ID：{res.live_id or '-'}\n首选流：{best_desc}"
-                        )
+                        ))
                         await self._start_recording(rt, res, is_restart=False)
                     else:
                         # 直播中：更新流列表与元数据 + 监控 FFmpeg 存活与死流
                         if res.streams:
                             rt.info = res
-                        if self.cfg.recording.record_live and rt.ff is not None:
-                            await self._watchdog_ffmpeg(rt, res)
+                        if self.cfg.recording.record_live:
+                            if rt.ff is not None:
+                                await self._watchdog_ffmpeg(rt, res)
+                            elif res.streams and not rt.exhausted:
+                                await self._start_recording(rt, res, is_restart=True)
                     await asyncio.sleep(_jitter(self.cfg.monitor.live_check_interval))
                 else:
                     # OFFLINE
@@ -425,6 +508,8 @@ class WeiboLiveMonitor:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                rt.offline_streak = 0
+                rt.state = "error"
                 logger.exception("[%s] 监控循环未捕获异常: %s", rt.nickname, e)
                 await asyncio.sleep(_jitter(self.cfg.monitor.idle_interval))
 
@@ -449,11 +534,10 @@ class WeiboLiveMonitor:
 
         reason = "进程异常退出" if exited else f"连续 {stall_sec}s 文件未增长（疑似死流）"
         logger.warning("[%s] %s，准备处理录制恢复", rt.nickname, reason)
-        await asyncio.to_thread(stop_ffmpeg_gracefully, ff)
-        self._spawn(self._finalize_file(rt.broadcast_key, ff.output_path))
-        rt.ff = None
+        await self._stop_segment(rt)
 
         if rt.restart_count >= self.cfg.recording.max_restart_attempts:
+            rt.exhausted = True
             logger.error(
                 "[%s] 已达到最大自动重启次数 (%d)，不再重启本场录制",
                 rt.nickname,
@@ -484,10 +568,14 @@ class WeiboLiveMonitor:
         hours = self.cfg.monitor.check_recent_hours
         if hours <= 0:
             return
-        for rt in self.runtimes.values():
+        for rt in list(self.runtimes.values()):
+            if rt.paused:
+                continue
             if rt.target.kind != "uid" or not rt.target.uid:
                 continue
             replays = await self.api.get_recent_live_replays(rt.target.uid, hours=hours)
+            if rt.paused:
+                continue
             if not replays:
                 logger.info("[%s] 近 %d 小时无待补抓的直播回放", rt.nickname, hours)
                 continue
@@ -574,12 +662,43 @@ class WeiboLiveMonitor:
         self._stop_event.set()
 
     async def run(self) -> None:
+        init = asyncio.create_task(self._initialize())
+        stopped = asyncio.create_task(self._stop_event.wait())
+        try:
+            await asyncio.wait([init, stopped], return_when=asyncio.FIRST_COMPLETED)
+            if init.done():
+                await init
+                for rt in self.runtimes.values():
+                    if not rt.paused:
+                        self.start_target(rt)
+                self.ready = True
+                self._spawn(self._periodic_cookie_refresh())
+                await stopped
+        finally:
+            self.ready = False
+            tasks = [init, stopped, *self.workers.values()]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            # 下载与轮询可取消，正在收尾的分段必须完成。
+            for task in list(self._bg_tasks):
+                if task not in self._finishing:
+                    task.cancel()
+            await asyncio.gather(*(self._stop_segment(rt) for rt in self.runtimes.values()))
+            while self._bg_tasks:
+                await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
+            await self.api.close()
+            logger.info("已安全停止。")
+
+    async def _initialize(self) -> None:
         logger.info("正在初始化 Cookie...")
         await self.cookie_mgr.ensure_valid_cookies()
 
         # 初始化昵称与关注状态
         unfollowed: list[str] = []
-        for rt in self.runtimes.values():
+        for rt in list(self.runtimes.values()):
+            if rt.paused:
+                continue
             if rt.target.kind == "uid" and rt.target.uid:
                 nickname, following = await self.api.get_user_profile(rt.target.uid)
                 rt.nickname = nickname
@@ -607,37 +726,4 @@ class WeiboLiveMonitor:
             self.cfg.recording.container,
         )
 
-        await self._scan_recent_replays()
-
-        monitor_tasks = [asyncio.create_task(self._monitor_target(rt)) for rt in self.runtimes.values()]
-        refresh_task = asyncio.create_task(self._periodic_cookie_refresh())
-
-        try:
-            await self._stop_event.wait()
-        finally:
-            logger.info("正在优雅退出，清理录制进程与后台任务...")
-            for t in [refresh_task, *monitor_tasks]:
-                t.cancel()
-            await asyncio.gather(refresh_task, *monitor_tasks, return_exceptions=True)
-
-            # 停止全部仍在运行的 FFmpeg 进程，避免留下孤儿进程
-            for rt in self.runtimes.values():
-                if rt.ff is not None:
-                    ff = rt.ff
-                    rt.ff = None
-                    await asyncio.to_thread(stop_ffmpeg_gracefully, ff)
-                    if self.cfg.recording.remux_to_mp4:
-                        await asyncio.to_thread(
-                            remux_to_mp4_sync,
-                            ff.output_path,
-                            ffmpeg_path=self.cfg.recording.ffmpeg_path,
-                            keep_raw=self.cfg.recording.keep_raw_after_remux,
-                        )
-
-            if self._bg_tasks:
-                for t in list(self._bg_tasks):
-                    t.cancel()
-                await asyncio.gather(*self._bg_tasks, return_exceptions=True)
-
-            await self.api.close()
-            logger.info("已安全停止。")
+        self._spawn(self._scan_recent_replays())

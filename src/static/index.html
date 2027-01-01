@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微博直播录制台</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <strong><i class="mark" aria-hidden="true"><b></b><b></b><b></b><b></b><b></b></i> 微博直播录制台</strong>
+  <div class="bar" id="session" hidden><span id="sync"></span><button id="logout">退出</button></div>
+</div></header>
+<main class="wrap">
+<form id="login" class="panel">
+  <small>WEIBO LIVE RECORDER</small>
+  <h1>登录管理台</h1>
+  <label for="token">管理令牌</label>
+  <input id="token" type="password" autocomplete="current-password" placeholder="输入 WEIBO_WEB_TOKEN" required>
+  <button class="primary">登录</button>
+</form>
+<p id="error" role="alert" hidden></p>
+<section id="console" hidden>
+  <div class="bar heading"><h1>监控概览</h1><button class="primary" id="add">＋ 添加目标</button></div>
+  <div id="stats"></div>
+  <div class="panel">
+    <div class="bar tabs"><nav><button id="targets" aria-pressed="true">监控目标</button><button id="history" aria-pressed="false">最近场次</button></nav>
+    <input id="query" type="search" placeholder="搜索昵称、ID 或标题" aria-label="搜索昵称、ID 或标题"></div>
+    <div id="rows"></div>
+  </div>
+  <footer id="settings"></footer>
+</section>
+</main>
+<dialog><form id="create">
+  <div class="bar"><h2>添加监控目标</h2><button type="button" id="close" aria-label="关闭">✕</button></div>
+  <label for="raw">微博 UID、主页或直播间链接</label>
+  <input id="raw" placeholder="例如 1696708922" required maxlength="512">
+  <p id="feedback" role="alert"></p>
+  <button class="primary">开始监控</button>
+</form></dialog>
+</body></html>
