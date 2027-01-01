@@ -115,15 +115,16 @@ class LoginTest(unittest.IsolatedAsyncioTestCase):
 
 class AccountResponseTest(unittest.IsolatedAsyncioTestCase):
     def test_session_formats(self):
-        from src.account import parse_identity
-        self.assertEqual(parse_identity({"ok": "1", "data": {"idstr": "23", "screen_name": "A"}},
-                                        "side/user")["name"], "A")
-        self.assertEqual(parse_identity({"data": {"login": True}}, "config")["uid"], "")
-        self.assertEqual(parse_identity({"ok": 1, "data": {"uid": "123"}}, "config")["uid"], "123")
-        self.assertFalse(parse_identity({"ok": 1, "data": {"login": False, "uid": 123}}, "config"))
-        self.assertIsNone(parse_identity({"ok": 1, "data": {"uid": "0"}}, "config"))
-        self.assertIsNone(parse_identity({"error": "Forbidden"}, "config"))
-        self.assertIsNone(parse_identity({"ok": 1, "data": {"user": {"id": 0}}}, "profile/info"))
+        from src.identity import parse_identity, BASIC, MOBILE_CONFIG
+        self.assertEqual(parse_identity({"data": {"screen_name": "A"}}, BASIC)["name"], "A")
+        self.assertEqual(parse_identity({"data": {"login": True}}, MOBILE_CONFIG)["uid"], "")
+        self.assertEqual(parse_identity({"ok": 1, "data": {"uid": "123"}}, BASIC)["uid"], "123")
+        self.assertFalse(parse_identity({"ok": 1, "data": {"login": False, "uid": 123}}, BASIC))
+        self.assertIsNone(parse_identity({"ok": 1, "data": {"uid": "0"}}, BASIC))
+        self.assertIsNone(parse_identity({"error": "Forbidden"}, BASIC))
+        self.assertIsNone(parse_identity({"ok": 1, "data": {"user": {"id": 123}}}, "ajax/profile/info"))
+        self.assertIsNone(parse_identity({"ok": 0, "data": {"screen_name": "A"}}, BASIC))
+        self.assertIsNone(parse_identity({"ok": 1, "data": {"uid": "23"}}, MOBILE_CONFIG))
 
     @patch("src.account.asyncio.sleep", new_callable=AsyncMock)
     async def test_sso_waits_for_session_not_navigation(self, sleep):
@@ -135,7 +136,7 @@ class AccountResponseTest(unittest.IsolatedAsyncioTestCase):
         page = Mock(url="https://passport.weibo.com/sso/signin")
         self.assertEqual(await wait_for_login(context, page), cookies)
 
-    @patch("src.account.aiohttp.ClientSession")
+    @patch("src.identity.aiohttp.ClientSession")
     async def test_backup_check_and_redaction(self, session):
         from unittest.mock import Mock
         from src.account import identify
@@ -146,7 +147,69 @@ class AccountResponseTest(unittest.IsolatedAsyncioTestCase):
         get = session.return_value.__aenter__.return_value.get
         get.return_value.__aenter__.side_effect = [blocked, ok]
         notes = []
-        user = await identify(parse_cookie_string("SUB=do-not-log"), None, notes)
+        cookies = parse_cookie_string("SUB=do-not-log")
+        cookies.append({"name": "SUB", "value": "mobile", "domain": ".weibo.cn"})
+        user = await identify(cookies, None, notes)
         self.assertEqual(user["uid"], "123")
-        self.assertEqual(notes, ["side/user HTTP 403"])
+        self.assertEqual(notes, ["ajax/setting/getBasicInfo HTTP 403"])
         self.assertFalse(get.call_args.kwargs["allow_redirects"])
+        self.assertEqual(get.call_args.args[0], "https://m.weibo.cn/api/config")
+        self.assertEqual(get.call_args.kwargs["headers"]["Cookie"], "SUB=mobile")
+
+    async def test_nas_saved_session(self):
+        from src.account import WebCookies
+        from src.config import AuthConfig
+        from src.cookie_manager import parse_cookie_string
+        from src.identity import BASIC
+        from aiohttp import web
+        calls = []
+
+        async def handler(request):
+            calls.append((request.path, request.query.get("uid")))
+            if request.path in ("/ajax/side/user", "/ajax/config"):
+                return web.Response(status=404)
+            if request.path == "/ajax/profile/info":
+                if not request.query.get("uid"):
+                    return web.Response(status=400)
+                return web.json_response({"ok": 1, "data": {"user": {"id": 123, "screen_name": "测试"}}})
+            if request.path == "/" + BASIC:
+                return web.json_response({"ok": 1, "data": {
+                    "screen_name": "测试", "domain": {"tips_url": "https://weibo.com/123/home"}}})
+            return web.Response(status=404)
+
+        app = web.Application()
+        app.router.add_get("/{path:.*}", handler)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AuthConfig(cookie_file=tmp+"/auth.enc", key_file=tmp+"/key")
+            WebCookies(cfg, None).save_cookies(parse_cookie_string("SUB=sample"))
+            manager = WebCookies(cfg, None)
+            async with TestServer(app) as server:
+                with patch("src.identity.PC", str(server.make_url("/"))):
+                    await manager.ensure_valid_cookies()
+            self.assertEqual(calls, [("/ajax/setting/getBasicInfo", None), ("/ajax/profile/info", "123")])
+            self.assertEqual(manager.profile["state"], "online")
+            self.assertEqual(manager.profile["uid"], "123")
+
+    @patch("src.identity.aiohttp.ClientSession")
+    async def test_nickname_without_uid_skips_public_lookup(self, session):
+        from src.cookie_manager import identify, parse_cookie_string
+        session.return_value.__aenter__.return_value = MagicMock()
+        get = session.return_value.__aenter__.return_value.get
+        response = get.return_value.__aenter__.return_value
+        response.status = 200
+        response.json = AsyncMock(return_value={"ok": 1, "data": {"screen_name": "示例"}})
+        user = await identify(parse_cookie_string("SUB=sample"), None)
+        self.assertEqual(user, {"name": "示例", "uid": "", "avatar": ""})
+        self.assertEqual(get.call_count, 1)
+
+    @patch("src.identity.aiohttp.ClientSession")
+    async def test_profile_error_does_not_invalidate_account(self, session):
+        from unittest.mock import Mock
+        from src.cookie_manager import identify, parse_cookie_string
+        session.return_value.__aenter__.return_value = MagicMock()
+        get = session.return_value.__aenter__.return_value.get
+        basic = Mock(status=200, json=AsyncMock(return_value={"ok": 1, "data": {"uid": "123"}}))
+        get.return_value.__aenter__.side_effect = [basic, Mock(status=400, headers={})]
+        user = await identify(parse_cookie_string("SUB=sample"), None)
+        self.assertEqual(user["uid"], "123")
+        self.assertEqual(get.call_args.kwargs["params"], {"uid":"123"})

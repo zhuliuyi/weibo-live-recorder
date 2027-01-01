@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import aiohttp
 from cryptography.fernet import Fernet
 
 from .config import AuthConfig
+from .identity import MOBILE, PC, verify
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,11 @@ def cookies_to_header(cookies: list[dict[str, Any]], target_url: str | None = No
         seen.add(name)
         pairs.append(f"{name}={value}")
     return "; ".join(pairs)
+
+
+async def identify(cookies, proxy, diagnostics=None):
+    return await verify(cookies_to_header(cookies, PC), cookies_to_header(cookies, MOBILE),
+                        DEFAULT_UA, proxy, diagnostics if diagnostics is not None else [])
 
 
 def is_weibo_cdn_domain(url: str) -> bool:
@@ -126,61 +131,8 @@ class CookieManager:
             return []
 
     async def validate_cookies(self, cookies: list[dict[str, Any]]) -> tuple[bool, str | None]:
-        """异步校验 Cookie 是否处于已登录状态，并返回当前登录用户昵称（若可获取）。"""
-        if not cookies:
-            return False, None
-
-        timeout = aiohttp.ClientTimeout(total=15)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            # 1) 优先校验 PC 端接口（对纯 PC Cookie 兼容性更好）
-            pc_cookie = cookies_to_header(cookies, "https://weibo.com/")
-            if pc_cookie:
-                try:
-                    async with session.get(
-                        "https://weibo.com/ajax/profile/info",
-                        headers={
-                            "User-Agent": DEFAULT_UA,
-                            "Referer": "https://weibo.com/",
-                            "X-Requested-With": "XMLHttpRequest",
-                            "Cookie": pc_cookie,
-                        },
-                        allow_redirects=False,
-                        proxy=self.proxy,
-                    ) as resp:
-                        if resp.status == 200:
-                            data = await resp.json(content_type=None)
-                            if data.get("ok") == 1:
-                                user = data.get("data", {}).get("user", {})
-                                if user.get("idstr") or user.get("id"):
-                                    return True, user.get("screen_name")
-                except Exception as e:
-                    logger.debug("PC 端 Cookie 校验异常: %s", e)
-
-            # 2) 回退校验移动端接口
-            m_cookie = cookies_to_header(cookies, "https://m.weibo.cn/")
-            if m_cookie:
-                try:
-                    async with session.get(
-                        "https://m.weibo.cn/api/config",
-                        headers={
-                            "User-Agent": DEFAULT_UA,
-                            "Referer": "https://m.weibo.cn/",
-                            "X-Requested-With": "XMLHttpRequest",
-                            "Cookie": m_cookie,
-                        },
-                        allow_redirects=False,
-                        proxy=self.proxy,
-                    ) as resp:
-                        if resp.status == 200:
-                            data = await resp.json(content_type=None)
-                            info = data.get("data", {})
-                            if info.get("login"):
-                                name = info.get("user", {}).get("screen_name")
-                                return True, name
-                except Exception as e:
-                    logger.debug("移动端 Cookie 校验异常: %s", e)
-
-        return False, None
+        user = await identify(cookies, self.proxy)
+        return (True, user["name"] or None) if user else (False, None)
 
     def _qr_login_sync(self, max_attempts: int = 2) -> list[dict[str, Any]]:
         """使用 Playwright 在内存中提取 Cookie，不向磁盘写明文 login_state.json。"""

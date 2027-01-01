@@ -6,93 +6,14 @@ import re
 import shutil
 from urllib.parse import urlparse
 
-import aiohttp
 from aiohttp import web
 
 from .admin import COOKIE, digest
-from .cookie_manager import CookieManager, DEFAULT_UA, cookies_to_header, parse_cookie_string
+from .cookie_manager import CookieManager, identify, parse_cookie_string
 
 logger = logging.getLogger(__name__)
 BASE = "https://weibo.com/"
 STORAGE_ERROR = "无法保存微博登录信息，请检查 /app/data 写入权限、剩余空间和 cookie.key 文件。"
-
-
-def parse_identity(payload, endpoint):
-    """Only trust identity returned by a current-session endpoint, never a public UID lookup."""
-    if not isinstance(payload, dict):
-        return None
-    data = payload.get("data")
-    if not isinstance(data, dict):
-        data = payload
-    login = data.get("login", data.get("isLogin", payload.get("login")))
-    if (str(payload.get("ok")) == "-100" or str(login).lower() in ("0", "false")
-            or str(payload.get("error_code")) in ("21315", "21327", "21332")):
-        return False
-    if str(payload.get("ok", 1)) not in ("1", "True"):
-        return None
-    confirmed = str(login).lower() in ("1", "true")
-    user = data.get("user") or data.get("userInfo") or data.get("user_info") or {}
-    if not isinstance(user, dict):
-        user = {}
-    if not user and endpoint == "side/user":
-        user = data
-    uid = str(user.get("idstr") or user.get("id") or user.get("uid") or data.get("uid") or "")
-    if not re.fullmatch(r"[1-9][0-9]{0,23}", uid):
-        uid = ""
-    if not confirmed and not (uid and payload.get("ok") in (1, "1")):
-        return None
-    name = user.get("screen_name") or user.get("name") or ""
-    avatar = user.get("profile_image_url") or user.get("avatar_large") or ""
-    if not isinstance(avatar, str) or not re.match(r"^https://[a-zA-Z0-9.-]+\.sinaimg\.cn/", avatar):
-        avatar = ""
-    return {"uid": uid, "name": name if isinstance(name, str) else "", "avatar": avatar}
-
-
-async def identify(cookies, proxy, diagnostics=None):
-    """A profile means signed in, False means explicitly signed out, None means unknown."""
-    header = cookies_to_header(cookies, BASE)
-    if not header:
-        return False
-    headers = {"User-Agent": DEFAULT_UA, "Referer": BASE, "Accept": "application/json, text/plain, */*",
-               "X-Requested-With": "XMLHttpRequest", "Cookie": header}
-    notes = diagnostics if diagnostics is not None else []
-    expired = False
-    confirmed = None
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6),
-                                     cookie_jar=aiohttp.DummyCookieJar()) as session:
-        for endpoint in ("side/user", "config", "profile/info"):
-            try:
-                async with session.get(BASE + "ajax/" + endpoint, headers=headers,
-                                       proxy=proxy, allow_redirects=False) as response:
-                    if response.status != 200:
-                        redirect = urlparse(response.headers.get("Location", "")).hostname
-                        if response.status == 401 or redirect in ("passport.weibo.com", "login.sina.com.cn"):
-                            expired = True
-                        notes.append(f"{endpoint} HTTP {response.status}")
-                        continue
-                    payload = await response.json(content_type=None)
-                    result = parse_identity(payload, endpoint)
-                    if result is False:
-                        expired = True
-                        notes.append(f"{endpoint} 未登录")
-                    elif result:
-                        if result["uid"]:
-                            return result
-                        confirmed = result
-                    else:
-                        notes.append(f"{endpoint} 未返回账号信息")
-            except asyncio.TimeoutError:
-                notes.append(f"{endpoint} 超时")
-            except aiohttp.ClientSSLError:
-                notes.append(f"{endpoint} TLS 证书异常")
-            except aiohttp.ClientError:
-                notes.append(f"{endpoint} 网络连接失败")
-            except (ValueError, TypeError):
-                notes.append(f"{endpoint} 响应格式异常")
-    if confirmed:
-        return confirmed
-    logger.warning("微博登录校验未通过：%s", "，".join(notes))
-    return False if expired else None
 
 
 def has_session(cookies):
