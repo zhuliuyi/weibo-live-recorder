@@ -17,6 +17,6 @@ RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt grep -v 
 
 COPY . .
 
-RUN mkdir -p /app/recordings /app/data /app/logs
-
-CMD ["python", "main.py", "-c", "/app/config.yaml"]
+EXPOSE 8765/tcp
+VOLUME ["/app/data", "/app/recordings", "/app/logs"]
+CMD ["python", "-m", "src.nas"]

@@ -1,6 +1,7 @@
 services:
   weibo-live-recorder:
     build: .
+    command: ["python", "main.py", "-c", "/app/config.yaml"]
     container_name: weibo-live-recorder
     restart: unless-stopped
     environment:

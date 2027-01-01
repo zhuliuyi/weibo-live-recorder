@@ -19,6 +19,24 @@
 | **回放去重** | SQLite (`data/records.db`) 持久化状态，避免重启重复下载/推送；回放校验 `returncode == 0` 且文件达到最小体积 |
 | **其它修复** | 钉钉签名 `quote_plus` 编码、文件名非法字符清洗 + 秒级时间戳、S3 分片上传/预签名 PUT 双模式、轮转日志、`SIGINT`/`SIGTERM` 清理 FFmpeg 子进程 |
 
+## NAS 图形界面部署
+
+使用 Docker Hub 上的新版 `weibo-live-recorder:latest`（Linux amd64）。重新拉取并使用新镜像创建容器，保留默认命令。旧容器单纯重启不会加载新版镜像。若旧容器中已有数据，先备份再迁移。
+
+1. 网络选默认 NAT，在「发布新端口」设置主机 TCP 8765 → 容器 TCP 8765。「默认 Web URL 端口」如需填写，选择容器端口 8765。主机端口被占用时只改左侧主机端口。
+2. 在 NAS 新建下列三个空文件夹。在「高级设置 → 存储」为每项选择本地文件夹绑定，均允许读写。镜像已声明卷，仍需在 NAS 上指定本地路径。
+
+| NAS 目录示例 | 容器路径 | 内容 |
+| --- | --- | --- |
+| `Container/weibo/data` | `/app/data` | 配置、管理令牌、Cookie 缓存、目标及历史数据库 |
+| `Container/weibo/recordings` | `/app/recordings` | 直播录像和回放 |
+| `Container/weibo/logs` | `/app/logs` | 运行日志 |
+
+3. 首次启动自动生成 `data/config.yaml` 和随机令牌 `data/web_token.txt`。在 NAS 文件管理器中打开令牌文件，复制内容，访问 `http://NAS的局域网IP:8765` 登录，点击「添加目标」。如果管理员无法读取令牌文件，可在容器环境中设定 `WEIBO_WEB_TOKEN`（建议 32 位随机字母数字），优先于文件。若映射了旧版 `/app/config.yaml`，优先沿用旧配置。
+4. 默认不启动扫码登录，可选填环境变量 `WEIBO_COOKIE`。修改配置后重启容器。重建时沿用同一组本地目录。不要把整个 `/app` 映射到空目录。数据目录和日志只允许管理员访问，录像可单独共享。HTTP 管理端口仅供可信内网使用，请勿在路由器上转发到公网。
+
+使用 Compose 时可选用 [compose.nas.yaml](compose.nas.yaml)。在同级 `.env` 设置 `DOCKER_USERNAME` 为镜像所属的 Docker Hub 用户名。执行 `docker compose -f compose.nas.yaml up -d --pull always`。可选 `NAS_PORT` 修改主机端口，`IMAGE_TAG` 固定镜像版本。旧版 `docker-compose.yml` 保持命令行模式。
+
 ## 快速开始
 
 ### 1. 安装依赖

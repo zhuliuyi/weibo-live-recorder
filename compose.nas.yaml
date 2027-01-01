@@ -1,0 +1,11 @@
+services:
+  weibo-live-recorder:
+    image: ${DOCKER_USERNAME:?请填写 Docker Hub 用户名}/weibo-live-recorder:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    stop_grace_period: 2m
+    ports:
+      - "${NAS_PORT:-8765}:8765/tcp"
+    volumes:
+      - ./data:/app/data
+      - ./recordings:/app/recordings
+      - ./logs:/app/logs
